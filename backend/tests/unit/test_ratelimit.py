@@ -1,7 +1,6 @@
 # ruff: noqa: S101  (asserts are the test mechanism)
-import pytest
-
 import app.ratelimit as ratelimit_mod
+import pytest
 from app.ratelimit import MemoryRateLimiter, RedisRateLimiter
 
 

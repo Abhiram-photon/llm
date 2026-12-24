@@ -4,7 +4,6 @@ import sys
 import types
 
 import pytest
-
 from app.embeddings import (
     EmbeddingService,
     _stem,

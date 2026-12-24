@@ -1,7 +1,6 @@
 # ruff: noqa: S101  (asserts are the test mechanism)
-import pytest
-
 import app.circuit as circuit_mod
+import pytest
 from app.circuit import CircuitBreaker
 
 

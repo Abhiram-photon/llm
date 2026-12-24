@@ -2,8 +2,6 @@
 import hashlib
 
 import pytest
-from pydantic import ValidationError
-
 from app.auth import generate_key, hash_key, token_matches
 from app.config import Settings
 from app.routes import (
@@ -16,6 +14,7 @@ from app.routes import (
     provider_chain,
 )
 from app.schemas import ChatRequest, Message
+from pydantic import ValidationError
 
 
 def body(prompt: str = "Hello world", **kw: object) -> ChatRequest:

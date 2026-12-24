@@ -2,10 +2,9 @@
 import json
 from typing import Any
 
+import app.providers as providers_mod
 import httpx
 import pytest
-
-import app.providers as providers_mod
 from app.providers import (
     GeminiProvider,
     MockProvider,

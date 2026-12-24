@@ -1,6 +1,5 @@
 # ruff: noqa: S101  (asserts are the test mechanism)
 import pytest
-
 from app.guardrails import _luhn, scan
 
 

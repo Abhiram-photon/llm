@@ -30,6 +30,16 @@ from types import SimpleNamespace
 from typing import Any
 
 # --- environment must be set before importing app.* -------------------------
+# Capture any real-service URLs BEFORE they are cleared below: the gated
+# suite in tests/integration/test_real_backends.py (REAL_BACKENDS=1, run in
+# CI against Postgres/Redis/Qdrant service containers) reads them from here.
+REAL_ENV = {
+    _name: os.environ.get(_name)
+    for _name in (
+        "REAL_BACKENDS", "DATABASE_URL", "REDIS_URL", "QDRANT_URL",
+        "ADMIN_TOKEN", "DEMO_API_KEY",
+    )
+}
 _BOOT_DIR = tempfile.mkdtemp(prefix="gateway-test-boot-")
 os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_BOOT_DIR}/boot.db"
 os.environ["MOCK_LATENCY_MS"] = "5"
@@ -63,10 +73,9 @@ if _BACKEND_DIR not in sys.path:
 import httpx  # noqa: E402
 import pytest  # noqa: E402
 import pytest_asyncio  # noqa: E402
-from fastapi.testclient import TestClient  # noqa: E402
-
 from app.config import Settings  # noqa: E402
 from app.main import create_app  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
 
 ADMIN_TOKEN = "test-admin-token"
 DEMO_KEY = "sk-demo-test-key-0000000001"

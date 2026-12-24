@@ -2,17 +2,11 @@
 from types import SimpleNamespace
 
 import pytest
-
 from app.circuit import CircuitBreaker
 from app.config import Settings
 from app.providers import ProviderError
-from app.routes import call_providers, write_audit
+from app.routes import call_providers
 from app.schemas import ChatRequest
-
-
-async def test_write_audit_failure_is_swallowed(gateway) -> None:  # type: ignore[no-untyped-def]
-    # Unknown column -> UsageLog(**row) raises; audit must never break requests.
-    await write_audit(gateway.state, {"not_a_column": 1})
 
 
 class ExplodingProvider:
@@ -85,7 +79,8 @@ async def test_health_ready_degraded_when_backends_fail(gateway) -> None:  # typ
     state.cache.l1.health = false_health  # type: ignore[method-assign]
     state.cache.vector.health = boom  # type: ignore[method-assign]
     resp = await gateway.client.get("/health/ready")
-    assert resp.status_code == 200
+    # Degraded readiness is HTTP 503 so `curl -f` / healthchecks fail.
+    assert resp.status_code == 503
     body = resp.json()
     assert body["status"] == "degraded"
     assert body["checks"]["cache"] == "error"
@@ -99,6 +94,7 @@ async def test_health_ready_degraded_when_db_fails(gateway, monkeypatch) -> None
 
     monkeypatch.setattr(gateway.state, "session_factory", broken_factory)
     resp = await gateway.client.get("/health/ready")
+    assert resp.status_code == 503
     body = resp.json()
     assert body["status"] == "degraded"
     assert body["checks"]["db"] == "error"

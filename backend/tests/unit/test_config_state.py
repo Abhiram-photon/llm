@@ -1,6 +1,5 @@
 # ruff: noqa: S101  (asserts are the test mechanism)
 import pytest
-
 from app import metrics
 from app.config import Settings, _bool
 from app.models import utcnow
@@ -86,9 +85,8 @@ async def test_state_memory_backends_and_seed_idempotent(tmp_path) -> None:  # t
     assert set(state.circuits) == set(state.providers)
     await state.init_db_and_seed()
     await state.init_db_and_seed()  # second call: key exists, no duplicate
-    from sqlalchemy import func, select
-
     from app.models import ApiKey
+    from sqlalchemy import func, select
 
     async with state.session_factory() as session:
         count = (await session.execute(select(func.count()).select_from(ApiKey))).scalar_one()
