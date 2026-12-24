@@ -18,7 +18,10 @@ ENV PATH="/opt/venv/bin:${PATH}"
 
 COPY backend/requirements.txt ./requirements.txt
 RUN pip install --upgrade pip \
-    && pip install -r requirements.txt
+    && pip install -r requirements.txt \
+    # pip vendors setuptools 70.3.0 (CVE-2025-47273, HIGH); the runtime
+    # venv needs no installer, so drop pip/setuptools/wheel entirely.
+    && pip uninstall -y pip setuptools wheel || true
 
 # ---------------------------------------------------------------------------
 # Runtime: slim image, non-root user, only the app and migrations.

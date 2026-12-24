@@ -44,6 +44,12 @@ ENV NODE_ENV=production \
     PORT=3000 \
     HOSTNAME=0.0.0.0
 
+# busybox in node:24-alpine lags Alpine security fixes (CVE-2026-124747);
+# upgrade OS packages, and drop npm/npx/corepack (npm bundles a vulnerable
+# tar; the runtime only needs node + next start).
+RUN apk upgrade --no-cache \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+        /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 RUN addgroup -S -g 10001 appgroup \
     && adduser -S -u 10001 -G appgroup -h /app appuser
 
