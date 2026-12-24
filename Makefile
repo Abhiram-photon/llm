@@ -24,10 +24,10 @@ help:
 	@echo "  bench         Run the k6 mixed-traffic benchmark (loadtests/benchmark.js)"
 	@echo "  docker-up     Build and start the full compose stack"
 	@echo "  docker-down   Stop the compose stack (volumes are kept)"
-	@echo "  screenshots   How UI screenshots are captured for review"
+	@echo "  screenshots   Capture docs/screenshots/*.png from the running stack (Playwright)"
 
 install:
-	$(PIP) install -r backend/requirements.txt
+	$(PIP) install -e "backend[dev]"
 	@if [ -f frontend/package-lock.json ]; then \
 		$(NPM) --prefix frontend ci; \
 	else \
@@ -35,7 +35,7 @@ install:
 	fi
 
 dev-backend:
-	cd backend && $(PYTHON) -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+	cd backend && if [ -x .venv/bin/uvicorn ]; then .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload; else $(PYTHON) -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload; fi
 
 dev-frontend:
 	$(NPM) --prefix frontend run dev -- --port 3000
@@ -57,11 +57,8 @@ bench:
 	@if command -v k6 >/dev/null 2>&1; then \
 		BASE_URL=$(BASE_URL) k6 run loadtests/benchmark.js; \
 	else \
-		echo "k6 is not installed in this environment." >&2; \
-		echo "Install k6 (https://grafana.com/docs/k6/latest/set-up/install-k6/)" >&2; \
-		echo "then re-run 'make bench', or run the Python harness:" >&2; \
-		echo "  $(PYTHON) loadtests/benchmark.py" >&2; \
-		exit 1; \
+		echo "k6 not found; running the Python harness (equivalent mix) against $(BASE_URL)."; \
+		$(PYTHON) loadtests/benchmark.py --base $(BASE_URL) --concurrency 10; \
 	fi
 
 docker-up:
@@ -75,11 +72,4 @@ docker-down:
 	$(COMPOSE) down
 
 screenshots:
-	@echo "Screenshots are captured during browser QA, not by this Makefile:"
-	@echo "  1. Start the stack:   make docker-up   (or dev-backend + dev-frontend)"
-	@echo "  2. Open http://localhost:3000 and exercise /, /playground, /keys,"
-	@echo "     and /explorer in a real browser (dark mode is the default theme)."
-	@echo "  3. Save captures under docs/screenshots/ with descriptive names,"
-	@echo "     e.g. docs/screenshots/overview.png, playground-cache-hit.png."
-	@echo "Grafana panels (http://localhost:3001) can be exported per-panel"
-	@echo "from the provisioned 'LLM Semantic Cache Gateway' dashboard."
+	cd frontend && node capture-screenshots.mjs

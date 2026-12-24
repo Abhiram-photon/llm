@@ -14,3 +14,7 @@ test-results/
 playwright-report/
 *.tsbuildinfo
 .env
+.env.*
+!.env.example
+!**/.env.example
+*.egg-info/

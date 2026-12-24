@@ -15,7 +15,7 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
-    image: llm-semantic-cache-gateway-backend:${IMAGE_TAG:-local}
+    image: ${BACKEND_IMAGE:-llm-semantic-cache-gateway-backend}:${IMAGE_TAG:-local}
     restart: unless-stopped
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-gateway}:${POSTGRES_PASSWORD:-gateway}@postgres:5432/${POSTGRES_DB:-gateway}
@@ -23,6 +23,7 @@ services:
       QDRANT_URL: http://qdrant:6333
       ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-admin-token}
       DEMO_API_KEY: ${DEMO_API_KEY:-sk-demo-local-key-0001}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       QDRANT_COLLECTION: ${QDRANT_COLLECTION:-semantic_cache}
       CACHE_TTL_SECONDS: ${CACHE_TTL_SECONDS:-3600}
       CACHE_THRESHOLD: ${CACHE_THRESHOLD:-0.94}
@@ -67,7 +68,7 @@ services:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
         NEXT_PUBLIC_ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-admin-token}
         NEXT_PUBLIC_DEMO_KEY: ${DEMO_API_KEY:-sk-demo-local-key-0001}
-    image: llm-semantic-cache-gateway-frontend:${IMAGE_TAG:-local}
+    image: ${FRONTEND_IMAGE:-llm-semantic-cache-gateway-frontend}:${IMAGE_TAG:-local}
     restart: unless-stopped
     environment:
       NODE_ENV: production
