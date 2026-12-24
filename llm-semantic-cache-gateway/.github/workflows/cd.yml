@@ -1,0 +1,147 @@
+name: CD
+
+# Release flow: push a version tag (for example v0.1.0) to build and push
+# multi-arch images to GHCR, then deploy with Docker Compose on a
+# self-hosted runner (lean stack: no Kubernetes/Terraform).
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: cd-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  BACKEND_IMAGE: ghcr.io/${{ github.repository }}-backend
+  FRONTEND_IMAGE: ghcr.io/${{ github.repository }}-frontend
+
+jobs:
+  build-and-push:
+    name: Build and push images (GHCR, multi-arch)
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Derive version from tag
+        id: version
+        run: echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Backend image metadata
+        id: backend-meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.BACKEND_IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,format=short
+
+      - name: Build and push backend image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: backend/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.backend-meta.outputs.tags }}
+          labels: ${{ steps.backend-meta.outputs.labels }}
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
+
+      - name: Frontend image metadata
+        id: frontend-meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.FRONTEND_IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,format=short
+
+      - name: Build and push frontend image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: frontend/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.frontend-meta.outputs.tags }}
+          labels: ${{ steps.frontend-meta.outputs.labels }}
+          build-args: |
+            NEXT_PUBLIC_API_URL=${{ vars.NEXT_PUBLIC_API_URL || 'http://localhost:8000' }}
+            NEXT_PUBLIC_ADMIN_TOKEN=${{ vars.NEXT_PUBLIC_ADMIN_TOKEN || 'dev-admin-token' }}
+            NEXT_PUBLIC_DEMO_KEY=${{ vars.NEXT_PUBLIC_DEMO_KEY || 'sk-demo-local-key-0001' }}
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,mode=max,scope=frontend
+
+  deploy:
+    name: Staged Compose deploy (self-hosted)
+    # Requires a self-hosted runner on the target host with Docker Compose
+    # and a checkout directory; gate via the "production" environment.
+    runs-on: [self-hosted, gateway-host]
+    needs: build-and-push
+    environment:
+      name: production
+      url: ${{ vars.GATEWAY_URL }}
+    env:
+      IMAGE_TAG: ${{ needs.build-and-push.outputs.version }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Record previous image tag for rollback
+        run: |
+          if [ -f .deployed-image-tag ]; then
+            echo "PREVIOUS_TAG=$(cat .deployed-image-tag)" >> "$GITHUB_ENV"
+          fi
+
+      - name: Pull release images
+        run: docker compose pull backend frontend
+
+      - name: Stage 1 - backend, wait healthy
+        run: |
+          docker compose up -d backend
+          for i in $(seq 1 30); do
+            curl -fsS http://localhost:8000/health/ready && break || sleep 2
+          done
+          curl -fsS http://localhost:8000/health/ready
+
+      - name: Stage 2 - frontend, smoke test
+        run: |
+          docker compose up -d frontend
+          for i in $(seq 1 30); do
+            curl -fsS http://localhost:3000/ >/dev/null && break || sleep 2
+          done
+          curl -fsS http://localhost:3000/ >/dev/null
+          echo "$IMAGE_TAG" > .deployed-image-tag
+
+      - name: Roll back on failure
+        if: failure() && env.PREVIOUS_TAG != ''
+        env:
+          IMAGE_TAG: ${{ env.PREVIOUS_TAG }}
+        run: |
+          echo "Rolling back to $IMAGE_TAG"
+          docker compose pull backend frontend
+          docker compose up -d backend frontend

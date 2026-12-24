@@ -1,0 +1,40 @@
+{
+  "requests": 600,
+  "concurrency": 10,
+  "wall_seconds": 7.03,
+  "rps": 85.3,
+  "errors": 0,
+  "error_rate_pct": 0.0,
+  "status_counts": {
+    "HIT-L1": 296,
+    "HIT-L2": 60,
+    "MISS": 244
+  },
+  "hit_ratio_pct": 59.3,
+  "cost_saved_usd": 0.001311,
+  "latency_ms": {
+    "HIT-L1": {
+      "count": 296,
+      "p50": 53.15,
+      "p95": 109.16,
+      "p99": 129.69,
+      "mean": 58.98
+    },
+    "HIT-L2": {
+      "count": 60,
+      "p50": 53.89,
+      "p95": 87.03,
+      "p99": 141.31,
+      "mean": 56.07
+    },
+    "MISS": {
+      "count": 244,
+      "p50": 193.12,
+      "p95": 254.35,
+      "p99": 278.89,
+      "mean": 197.62
+    }
+  },
+  "mix": "30% exact repeats, 30% paraphrases (threshold 0.80), 40% unique",
+  "provider": "mock (local, $0)"
+}

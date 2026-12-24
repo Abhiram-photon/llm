@@ -1,0 +1,24 @@
+# Prometheus scrape configuration for the LLM semantic cache gateway.
+# Mounted into the prometheus service by docker-compose.yml.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    service: llm-semantic-cache-gateway
+
+scrape_configs:
+  - job_name: gateway-backend
+    metrics_path: /metrics
+    scrape_interval: 10s
+    static_configs:
+      - targets:
+          - backend:8000
+        labels:
+          component: backend
+
+  - job_name: prometheus
+    static_configs:
+      - targets:
+          - localhost:9090
+        labels:
+          component: prometheus

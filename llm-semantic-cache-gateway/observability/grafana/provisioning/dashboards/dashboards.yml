@@ -1,0 +1,16 @@
+# Grafana dashboard provisioning: JSON files mounted at
+# /var/lib/grafana/dashboards (see docker-compose.yml) are loaded into the
+# "LLM Semantic Cache Gateway" folder and re-read every 30 seconds.
+apiVersion: 1
+
+providers:
+  - name: gateway-dashboards
+    orgId: 1
+    folder: LLM Semantic Cache Gateway
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false
