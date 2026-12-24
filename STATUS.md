@@ -11,8 +11,8 @@ audit 10.
 | Backend | done | FastAPI gateway, L1/L2, failover/breaker, guardrails (b7bdca8) |
 | Frontend | done | Next.js console: overview/playground/keys/explorer (b436bd4); tsc+eslint+build green |
 | Hardening | done | TPM+USD Lua limits, prompt-version invalidation, async audit queue, SSE replay, eval gate, RUNBOOK (1f2c01b) |
-| Tests | done | 172 unit+integration passed, 95% coverage; Playwright specs written, CI-run |
-| Benchmarks | done | 600 req, 85.3 RPS, 59.3% hit ratio, 0% errors (docs/benchmark_results.json) |
+| Tests | done | 217 unit+integration passed, 3 skipped (real-backend suite, CI-only), 94% coverage; Playwright specs written, CI-run |
+| Benchmarks | done | 600 req, 98.2 RPS, 58.7% hit ratio, 0% errors (docs/benchmark_results.json) |
 | Infra/CI | done (static) | Compose + Dockerfiles + Prometheus/Grafana + CI/CD, YAML-validated |
 | README | done | real measured numbers only, SLOs labeled as targets |
 | Adversarial audit | done | mutation checks caught (5/3/34 failures), reverted, green; see below |
@@ -24,11 +24,13 @@ audit 10.
   exercised in CI service containers, not locally.
 - fastembed not installed locally (optional extra); fallback embedding used.
   Eval recall 0.552 at default 0.94 threshold, FPR 0.000.
-- Playwright Chromium download failed in this VM: E2E specs exist and run in
-  CI; local QA was frontend build + live backend/frontend curl checks.
-  No screenshots captured; none claimed.
-- Under-load L1/L2 p95 (109/87 ms) reflects single-worker queueing on a
-  shared 1.5-CPU VM; sequential p50 is 6.0/6.6 ms.
+- Playwright's browser CDN is unreachable from this VM, so the Playwright
+  specs run in CI; locally the same flows were driven in headless Chromium
+  (MISS -> HIT-L1 -> HIT-L2 in the playground, zero console errors) and
+  screenshots captured to docs/screenshots/.
+- Under-load L1/L2 p95 (229/280 ms at concurrency 20) reflects
+  single-worker queueing on a shared 2-vCPU VM; sequential p50 is
+  5.2/6.7 ms (docs/sequential_latency.json).
 - Nothing published, pushed, submitted, or signed up for. $0 API cost.
 
 ## Audit summary (Phase 8)

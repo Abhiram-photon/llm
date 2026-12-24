@@ -1,38 +1,38 @@
 {
   "requests": 600,
-  "concurrency": 10,
-  "wall_seconds": 7.03,
-  "rps": 85.3,
+  "concurrency": 20,
+  "wall_seconds": 6.11,
+  "rps": 98.2,
   "errors": 0,
   "error_rate_pct": 0.0,
   "status_counts": {
-    "HIT-L1": 296,
+    "HIT-L1": 292,
     "HIT-L2": 60,
-    "MISS": 244
+    "MISS": 248
   },
-  "hit_ratio_pct": 59.3,
-  "cost_saved_usd": 0.001311,
+  "hit_ratio_pct": 58.7,
+  "cost_saved_usd": 0.001296,
   "latency_ms": {
     "HIT-L1": {
-      "count": 296,
-      "p50": 53.15,
-      "p95": 109.16,
-      "p99": 129.69,
-      "mean": 58.98
+      "count": 292,
+      "p50": 127.82,
+      "p95": 229.06,
+      "p99": 297.9,
+      "mean": 135.71
     },
     "HIT-L2": {
       "count": 60,
-      "p50": 53.89,
-      "p95": 87.03,
-      "p99": 141.31,
-      "mean": 56.07
+      "p50": 140.98,
+      "p95": 279.53,
+      "p99": 307.22,
+      "mean": 153.08
     },
     "MISS": {
-      "count": 244,
-      "p50": 193.12,
-      "p95": 254.35,
-      "p99": 278.89,
-      "mean": 197.62
+      "count": 248,
+      "p50": 268.61,
+      "p95": 401.85,
+      "p99": 495.37,
+      "mean": 281.74
     }
   },
   "mix": "30% exact repeats, 30% paraphrases (threshold 0.80), 40% unique",

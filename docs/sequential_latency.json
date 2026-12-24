@@ -1,14 +1,6 @@
 {
-  "L1": {
-    "status": "HIT-L1",
-    "similarity": "1.0000",
-    "p50_ms": 5.98,
-    "p95_ms": 9.06
-  },
-  "L2": {
-    "status": "HIT-L2",
-    "similarity": "0.8188",
-    "p50_ms": 6.62,
-    "p95_ms": 7.94
-  }
+  "measured": "2026-12-24, sequential single-client requests against a fresh backend (embedded mode, mock provider, 120 ms mock latency, Python 3.11.2, 2-vCPU shared VM)",
+  "n": 5,
+  "L1": { "status": "HIT-L1", "similarity": "1.0000", "p50_ms": 5.2, "values_ms": [7.3, 5.2, 5.2, 4.9, 4.9] },
+  "L2": { "status": "HIT-L2", "similarity": "0.8690-1.0000", "p50_ms": 6.73, "values_ms": [8.0, 7.3, 6.7, 6.6, 6.7] }
 }
