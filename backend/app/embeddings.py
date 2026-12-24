@@ -5,6 +5,10 @@ import re
 from collections import Counter
 from typing import Any
 
+import structlog
+
+log: Any = structlog.get_logger("gateway.embeddings")
+
 _STOP = frozenset(
     "a an the is are was were be been being what which who whom when where why how "
     "of in on at to for with by from as and or but if then than so such into about "

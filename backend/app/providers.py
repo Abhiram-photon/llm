@@ -1,12 +1,22 @@
 import asyncio
 import json
+import urllib.parse
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 import httpx
+import structlog
 
 from app.schemas import Message
+
+log: Any = structlog.get_logger("gateway.providers")
+
+# One shared client per provider instance (connection pooling) instead of
+# a new AsyncClient per request. Timeouts are split so a slow connect or
+# a stalled pool cannot hold a request slot for the full read timeout.
+_HTTP_TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=10.0, pool=10.0)
+_HTTP_LIMITS = httpx.Limits(max_connections=100, max_keepalive_connections=20)
 
 
 class ProviderError(Exception):
@@ -27,6 +37,17 @@ def estimate_tokens(text: str) -> int:
     return max(1, len(text) // 4)
 
 
+def _request_failed(provider: str, exc: Exception) -> ProviderError:
+    # Log the transport detail server-side; never echo it to clients (it
+    # can contain internal URLs / addresses).
+    log.warning("provider_request_failed", provider=provider, error=str(exc))
+    return ProviderError(provider, f"{provider} request failed", 502)
+
+
+def _invalid_response(provider: str) -> ProviderError:
+    return ProviderError(provider, f"{provider} returned an invalid response", 502)
+
+
 class Provider(Protocol):
     name: str
     chaos_enabled: bool
@@ -41,6 +62,8 @@ class Provider(Protocol):
         max_tokens: int | None,
     ) -> AsyncIterator[str]: ...
 
+    async def aclose(self) -> None: ...
+
 
 class MockProvider:
     name = "mock"
@@ -48,6 +71,9 @@ class MockProvider:
     def __init__(self, latency_ms: int = 120) -> None:
         self.latency_ms = latency_ms
         self.chaos_enabled = False
+
+    async def aclose(self) -> None:
+        return None
 
     async def complete(
         self, model: str, messages: list[Message], temperature: float,
@@ -74,7 +100,24 @@ class MockProvider:
             await asyncio.sleep(0.01)
 
 
-class OpenAICompatibleProvider:
+class _SharedClientMixin:
+    """Lazily-created shared httpx.AsyncClient, closed via aclose()."""
+
+    name: str
+    _client: httpx.AsyncClient | None = None
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(timeout=_HTTP_TIMEOUT, limits=_HTTP_LIMITS)
+        return self._client
+
+    async def aclose(self) -> None:
+        if self._client is not None and not self._client.is_closed:
+            await self._client.aclose()
+        self._client = None
+
+
+class OpenAICompatibleProvider(_SharedClientMixin):
     """OpenAI, Groq and any generic OpenAI-compatible endpoint via httpx."""
 
     def __init__(self, name: str, base_url: str, api_key: str | None) -> None:
@@ -82,6 +125,7 @@ class OpenAICompatibleProvider:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.chaos_enabled = False
+        self._client: httpx.AsyncClient | None = None
 
     def _guard(self) -> None:
         if self.chaos_enabled:
@@ -101,16 +145,22 @@ class OpenAICompatibleProvider:
         }
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            resp = await client.post(
+        try:
+            resp = await self._get_client().post(
                 f"{self.base_url}/chat/completions",
                 json=payload,
                 headers={"Authorization": f"Bearer {self.api_key}"},
             )
+        except httpx.HTTPError as exc:
+            raise _request_failed(self.name, exc) from exc
         if resp.status_code != 200:
             raise ProviderError(self.name, f"upstream {resp.status_code}", resp.status_code)
-        data: dict[str, Any] = resp.json()
-        content = str(data["choices"][0]["message"]["content"])
+        try:
+            data: dict[str, Any] = resp.json()
+            content = str(data["choices"][0]["message"]["content"])
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            log.warning("provider_invalid_response", provider=self.name, error=str(exc))
+            raise _invalid_response(self.name) from exc
         usage: dict[str, Any] = data.get("usage") or {}
         prompt = int(usage.get("prompt_tokens") or sum(
             estimate_tokens(m.content) for m in messages))
@@ -130,8 +180,8 @@ class OpenAICompatibleProvider:
         }
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            async with client.stream(
+        try:
+            async with self._get_client().stream(
                 "POST", f"{self.base_url}/chat/completions", json=payload,
                 headers={"Authorization": f"Bearer {self.api_key}"},
             ) as resp:
@@ -144,21 +194,27 @@ class OpenAICompatibleProvider:
                     data = line[5:].strip()
                     if data == "[DONE]":
                         break
-                    chunk: dict[str, Any] = json.loads(data)
+                    try:
+                        chunk: dict[str, Any] = json.loads(data)
+                    except ValueError as exc:
+                        raise _invalid_response(self.name) from exc
                     choices: list[dict[str, Any]] = chunk.get("choices") or []
                     if choices:
                         delta: dict[str, Any] = choices[0].get("delta") or {}
                         text = delta.get("content")
                         if text:
                             yield str(text)
+        except httpx.HTTPError as exc:
+            raise _request_failed(self.name, exc) from exc
 
 
-class GeminiProvider:
+class GeminiProvider(_SharedClientMixin):
     name = "gemini"
 
     def __init__(self, api_key: str | None) -> None:
         self.api_key = api_key
         self.chaos_enabled = False
+        self._client: httpx.AsyncClient | None = None
 
     def _guard(self) -> None:
         if self.chaos_enabled:
@@ -185,18 +241,28 @@ class GeminiProvider:
             payload["systemInstruction"] = {"parts": [{"text": system}]}
         if max_tokens is not None:
             payload["generationConfig"]["maxOutputTokens"] = max_tokens
+        # The model id comes from the caller; quote it so it can never
+        # escape the models/ path segment (query/fragment injection).
+        quoted_model = urllib.parse.quote(model, safe="")
         url = (
             "https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{model}:generateContent"
+            f"{quoted_model}:generateContent"
         )
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            resp = await client.post(url, json=payload,
-                                     headers={"x-goog-api-key": self.api_key or ""})
+        try:
+            resp = await self._get_client().post(
+                url, json=payload, headers={"x-goog-api-key": self.api_key or ""}
+            )
+        except httpx.HTTPError as exc:
+            raise _request_failed(self.name, exc) from exc
         if resp.status_code != 200:
             raise ProviderError(self.name, f"upstream {resp.status_code}", resp.status_code)
-        data: dict[str, Any] = resp.json()
-        parts: list[dict[str, Any]] = data["candidates"][0]["content"]["parts"]
-        content = "".join(str(p.get("text", "")) for p in parts)
+        try:
+            data: dict[str, Any] = resp.json()
+            parts: list[dict[str, Any]] = data["candidates"][0]["content"]["parts"]
+            content = "".join(str(p.get("text", "")) for p in parts)
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
+            log.warning("provider_invalid_response", provider=self.name, error=str(exc))
+            raise _invalid_response(self.name) from exc
         usage: dict[str, Any] = data.get("usageMetadata") or {}
         prompt = int(usage.get("promptTokenCount") or sum(
             estimate_tokens(m.content) for m in messages))

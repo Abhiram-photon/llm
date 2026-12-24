@@ -33,6 +33,10 @@ MODELS = [
     {"id": "gemini-1.5-flash", "object": "model", "owned_by": "gemini"},
     {"id": "llama-3.1-8b-instant", "object": "model", "owned_by": "groq"},
 ]
+# X-Cache-TTL upper bound (7 days): an unbounded TTL would pin entries in
+# memory/Redis effectively forever via a single header.
+MAX_CACHE_TTL_SECONDS = 604_800
+_PROMPT_VERSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\-]*")
 # USD per 1k tokens (prompt, completion)
 COST_TABLE: dict[str, tuple[float, float]] = {
     "mock-llm": (0.0001, 0.0002),
@@ -109,15 +113,6 @@ async def tokens_used_today(state: GatewayState, key_id: str) -> int:
     return int(total) + state.pending_tokens.get(key_id, 0)
 
 
-async def write_audit(state: GatewayState, row: dict[str, Any]) -> None:
-    try:
-        async with state.session_factory() as session:
-            session.add(UsageLog(**row))
-            await session.commit()
-    except Exception as exc:  # audit must never break the request path
-        log.warning("audit_write_failed", error=str(exc))
-
-
 def namespace_of(
     tenant_id: str, body: ChatRequest, prompt_version: str = "v1"
 ) -> str:
@@ -129,9 +124,12 @@ def namespace_of(
     )
 
 
+_WHITESPACE = re.compile(r"\s+")
+
+
 def l1_key(namespace: str, body: ChatRequest) -> str:
     normalized = "\n".join(
-        f"{m.role}:{re.sub(r'\s+', ' ', m.content).strip()}" for m in body.messages
+        f"{m.role}:{_WHITESPACE.sub(' ', m.content).strip()}" for m in body.messages
     )
     return hashlib.sha256(f"{namespace}\n{normalized}".encode()).hexdigest()
 
@@ -164,7 +162,13 @@ async def call_providers(
         except Exception as exc:
             circuit.record_failure()
             metrics.CIRCUIT_STATE.labels(provider=name).set(circuit.gauge_value)
-            last_error = ProviderError(name, str(exc), 502)
+            # Full detail stays server-side; clients get a generic message
+            # (exception text can contain internal URLs/paths).
+            log.warning(
+                "provider_unexpected_error", provider=name,
+                error_type=type(exc).__name__, error=str(exc),
+            )
+            last_error = ProviderError(name, f"{name} provider failed", 502)
             previous = name
             continue
         circuit.record_success()
@@ -190,9 +194,7 @@ async def _chat_completions(body: ChatRequest, request: Request) -> Response:
 
     bypass = request.headers.get("x-cache-bypass", "false").lower() == "true"
     prompt_version = request.headers.get("x-prompt-version", "v1").strip() or "v1"
-    if len(prompt_version) > 64 or not re.fullmatch(
-        r"[A-Za-z0-9][A-Za-z0-9._-]*", prompt_version
-    ):
+    if len(prompt_version) > 64 or not _PROMPT_VERSION_RE.fullmatch(prompt_version):
         raise HTTPException(status_code=422, detail="invalid X-Prompt-Version header")
     try:
         ttl = int(request.headers.get("x-cache-ttl", state.settings.cache_ttl_seconds))
@@ -201,7 +203,7 @@ async def _chat_completions(body: ChatRequest, request: Request) -> Response:
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="invalid cache header") from exc
-    if not 0.0 <= threshold <= 1.0 or ttl <= 0:
+    if not 0.0 <= threshold <= 1.0 or not 0 < ttl <= MAX_CACHE_TTL_SECONDS:
         raise HTTPException(status_code=422, detail="cache header out of range")
 
     # Daily token budget (DB + queued audit rows) before reserving, so a
@@ -246,18 +248,33 @@ async def _chat_completions(body: ChatRequest, request: Request) -> Response:
     embed_text = "\n".join(m.content for m in body.messages if m.role != "system")
 
     if not bypass and not blocked:
-        t0 = time.perf_counter()
-        entry = await state.cache.get_l1(key)
-        metrics.CACHE_LATENCY.labels(level="l1").observe(time.perf_counter() - t0)
+        # Cache reads are best-effort: a Redis/Qdrant outage degrades to a
+        # miss (paid provider call), never to a failed request. The
+        # failure is logged and visible via /health/ready.
+        try:
+            t0 = time.perf_counter()
+            entry = await state.cache.get_l1(key)
+            metrics.CACHE_LATENCY.labels(level="l1").observe(time.perf_counter() - t0)
+        except Exception as exc:
+            log.warning("cache_l1_read_failed", request_id=request_id, error=str(exc))
+            entry = None
         if entry is not None:
             cache_status, similarity = "HIT-L1", 1.0
         else:
-            vector = await state.embeddings.embed(embed_text)
-            t0 = time.perf_counter()
-            candidates = await state.cache.search_l2_candidates(
-                namespace, vector, threshold, limit=5
-            )
-            metrics.CACHE_LATENCY.labels(level="l2").observe(time.perf_counter() - t0)
+            try:
+                vector = await state.embeddings.embed(embed_text)
+                t0 = time.perf_counter()
+                candidates = await state.cache.search_l2_candidates(
+                    namespace, vector, threshold, limit=5
+                )
+                metrics.CACHE_LATENCY.labels(level="l2").observe(
+                    time.perf_counter() - t0
+                )
+            except Exception as exc:
+                log.warning(
+                    "cache_l2_read_failed", request_id=request_id, error=str(exc)
+                )
+                candidates = []
             for candidate, score in candidates:
                 reason = guard_mismatch_reason(
                     embed_text, candidate.prompt_text or candidate.preview
@@ -284,21 +301,30 @@ async def _chat_completions(body: ChatRequest, request: Request) -> Response:
             )
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         if not bypass and not blocked:
-            vector = await state.embeddings.embed(embed_text)
-            last_user = next(
-                (m.content for m in reversed(body.messages) if m.role == "user"), ""
-            )
-            await state.cache.put(
-                CacheEntry(
-                    key=key, namespace=namespace, tenant_id=api_key.tenant_id,
-                    model=body.model, preview=last_user[:120], content=result.content,
-                    prompt_tokens=result.prompt_tokens,
-                    completion_tokens=result.completion_tokens,
-                    provider=provider_used, created_at=time.time(), ttl_seconds=ttl,
-                    embedding=vector, prompt_version=prompt_version,
-                    prompt_text=embed_text,
+            # The provider call already succeeded and was paid for; a
+            # cache-write failure must not fail the request (the client
+            # would retry and pay twice). Best-effort, logged.
+            try:
+                vector = await state.embeddings.embed(embed_text)
+                last_user = next(
+                    (m.content for m in reversed(body.messages) if m.role == "user"), ""
                 )
-            )
+                await state.cache.put(
+                    CacheEntry(
+                        key=key, namespace=namespace, tenant_id=api_key.tenant_id,
+                        model=body.model, preview=last_user[:120],
+                        content=result.content,
+                        prompt_tokens=result.prompt_tokens,
+                        completion_tokens=result.completion_tokens,
+                        provider=provider_used, created_at=time.time(), ttl_seconds=ttl,
+                        embedding=vector, prompt_version=prompt_version,
+                        prompt_text=embed_text,
+                    )
+                )
+            except Exception as exc:
+                log.warning(
+                    "cache_put_failed", request_id=request_id, error=str(exc)
+                )
 
     latency_ms = (time.perf_counter() - started) * 1000.0
     full_cost = cost_usd(body.model, result.prompt_tokens, result.completion_tokens)
@@ -407,39 +433,57 @@ async def health_live() -> dict[str, str]:
 
 
 @router.get("/health/ready")
-async def health_ready(request: Request) -> dict[str, Any]:
+async def health_ready(request: Request) -> Response:
     state = state_of(request)
-    checks: dict[str, str] = {}
+    checks: dict[str, Any] = {}
     try:
         async with state.session_factory() as session:
             await session.execute(select(func.count()).select_from(Tenant))
         checks["db"] = "ok"
-    except Exception:
+    except Exception as exc:
+        log.warning("health_db_failed", error=str(exc))
         checks["db"] = "error"
     try:
         checks["cache"] = "ok" if await state.cache.l1.health() else "error"
-    except Exception:
+    except Exception as exc:
+        log.warning("health_cache_failed", error=str(exc))
         checks["cache"] = "error"
     try:
         checks["vector"] = "ok" if await state.cache.vector.health() else "error"
-    except Exception:
+    except Exception as exc:
+        log.warning("health_vector_failed", error=str(exc))
         checks["vector"] = "error"
     checks["embedding"] = state.embeddings.mode
-    checks["audit_queue_depth"] = str(state.audit_queue.qsize())
+    checks["audit_queue_depth"] = state.audit_queue.qsize()
     checks["cache_backend"] = state.cache.l1_name
     checks["vector_backend"] = state.cache.l2_name
-    status = "ok" if all(checks[k] == "ok" for k in ("db", "cache", "vector")) else "degraded"
-    return {
-        "status": status,
-        "checks": checks,
-        "audit_queue_depth": state.audit_queue.qsize(),
-    }
+    ready = all(checks[k] == "ok" for k in ("db", "cache", "vector"))
+    # A readiness endpoint must say so in the status code, or deploy
+    # tooling (curl -f, compose depends_on) treats "degraded" as healthy.
+    return JSONResponse(
+        status_code=200 if ready else 503,
+        content={
+            "status": "ok" if ready else "degraded",
+            "checks": checks,
+            "audit_queue_depth": state.audit_queue.qsize(),
+        },
+    )
 
 
 @router.get("/metrics")
 async def prometheus_metrics() -> Response:
     body, content_type = metrics.render()
     return Response(content=body, media_type=content_type)
+
+
+def _iso(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    # SQLite drops tzinfo on round-trip; the values are UTC by construction
+    # (models.utcnow), so present them consistently as UTC.
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.isoformat()
 
 
 def _percentile(values: list[float], pct: float) -> float:
@@ -468,24 +512,46 @@ async def admin_analytics(request: Request) -> dict[str, Any]:
     require_admin(request)
     state = state_of(request)
     await state.flush_audit()
+    # Aggregate in SQL (one GROUP BY row per cache_status) instead of
+    # loading every UsageLog row into memory: the table grows with
+    # traffic, this endpoint must not.
     async with state.session_factory() as session:
-        logs = list((await session.execute(select(UsageLog))).scalars().all())
-    total = len(logs)
-    l1 = sum(1 for r in logs if r.cache_status == "HIT-L1")
-    l2 = sum(1 for r in logs if r.cache_status == "HIT-L2")
-    misses = sum(1 for r in logs if r.cache_status == "MISS")
-    bypasses = sum(1 for r in logs if r.cache_status == "BYPASS")
+        agg_rows = (
+            await session.execute(
+                select(
+                    UsageLog.cache_status,
+                    func.count(),
+                    func.coalesce(func.sum(UsageLog.cost_usd), 0.0),
+                    func.coalesce(func.sum(UsageLog.cost_saved_usd), 0.0),
+                ).group_by(UsageLog.cache_status)
+            )
+        ).all()
+        # Percentiles stay client-side (no portable SQL percentile across
+        # Postgres/SQLite), but only the single latency column is fetched.
+        latency_rows = (
+            await session.execute(
+                select(UsageLog.cache_status, UsageLog.latency_ms)
+            )
+        ).all()
+    counts = {status: int(count) for status, count, _spent, _saved in agg_rows}
+    total = sum(counts.values())
+    l1 = counts.get("HIT-L1", 0)
+    l2 = counts.get("HIT-L2", 0)
+    misses = counts.get("MISS", 0)
+    bypasses = counts.get("BYPASS", 0)
+    cost_spent = sum(float(spent) for _s, _c, spent, _saved in agg_rows)
+    cost_saved = sum(float(saved) for _s, _c, _spent, saved in agg_rows)
 
     def lat(statuses: set[str]) -> dict[str, float]:
-        vals = [r.latency_ms for r in logs if r.cache_status in statuses]
+        vals = [ms for status, ms in latency_rows if status in statuses]
         return {"p50": _percentile(vals, 50), "p95": _percentile(vals, 95)}
 
     return {
         "total_requests": total, "l1_hits": l1, "l2_hits": l2, "misses": misses,
         "bypasses": bypasses,
         "hit_ratio": round((l1 + l2) / total, 4) if total else 0.0,
-        "cost_saved_usd": round(sum(r.cost_saved_usd for r in logs), 8),
-        "cost_spent_usd": round(sum(r.cost_usd for r in logs), 8),
+        "cost_saved_usd": round(cost_saved, 8),
+        "cost_spent_usd": round(cost_spent, 8),
         "latency_ms": {
             "uncached": lat({"MISS", "BYPASS"}), "l1": lat({"HIT-L1"}), "l2": lat({"HIT-L2"}),
         },
@@ -496,16 +562,54 @@ async def admin_analytics(request: Request) -> dict[str, Any]:
     }
 
 
-async def _key_row(state: GatewayState, key: ApiKey) -> dict[str, Any]:
+async def tokens_used_today_by_key(
+    state: GatewayState, key_ids: list[str]
+) -> dict[str, int]:
+    """tokens_used_today for many keys in ONE grouped query (+ pending).
+
+    The list endpoint used to call tokens_used_today() per key (N+1
+    aggregate queries); this is the batched equivalent.
+    """
+    result = {key_id: state.pending_tokens.get(key_id, 0) for key_id in key_ids}
+    if not key_ids:
+        return result
+    start = datetime.combine(datetime.now(UTC).date(), dtime.min, tzinfo=UTC)
+    async with state.session_factory() as session:
+        rows = (
+            await session.execute(
+                select(
+                    UsageLog.api_key_id,
+                    func.coalesce(
+                        func.sum(UsageLog.prompt_tokens + UsageLog.completion_tokens),
+                        0,
+                    ),
+                )
+                .where(
+                    UsageLog.api_key_id.in_(key_ids),
+                    UsageLog.created_at >= start,
+                )
+                .group_by(UsageLog.api_key_id)
+            )
+        ).all()
+    for key_id, total in rows:
+        result[str(key_id)] = result.get(str(key_id), 0) + int(total)
+    return result
+
+
+async def _key_row(
+    state: GatewayState, key: ApiKey, tokens_used: int | None = None
+) -> dict[str, Any]:
+    if tokens_used is None:
+        tokens_used = await tokens_used_today(state, key.id)
     return {
         "id": key.id, "name": key.name, "tenant_id": key.tenant_id,
         "key_prefix": key.key_prefix, "rpm_limit": key.rpm_limit,
         "tpm_limit": key.tpm_limit,
         "token_budget_daily": key.token_budget_daily,
         "daily_usd_budget": key.daily_usd_budget,
-        "tokens_used_today": await tokens_used_today(state, key.id),
+        "tokens_used_today": tokens_used,
         "revoked": key.revoked,
-        "created_at": key.created_at.isoformat() if key.created_at else None,
+        "created_at": _iso(key.created_at),
     }
 
 
@@ -516,7 +620,12 @@ async def admin_list_keys(request: Request) -> list[dict[str, Any]]:
     async with state.session_factory() as session:
         keys = list((await session.execute(
             select(ApiKey).order_by(ApiKey.created_at))).scalars().all())
-    return [await _key_row(state, k) for k in keys]
+    # Drain queued audit rows first: DB sums + pending tokens would
+    # double-count a row the worker has committed but whose pending
+    # decrement has not run yet.
+    await state.flush_audit()
+    used = await tokens_used_today_by_key(state, [k.id for k in keys])
+    return [await _key_row(state, k, tokens_used=used.get(k.id, 0)) for k in keys]
 
 
 @router.post("/admin/keys")
@@ -629,6 +738,8 @@ async def admin_cache_delete_prompt_version(
     back everywhere at once.  Admin-token auth required.
     """
     require_admin(request)
+    if len(prompt_version) > 64 or not _PROMPT_VERSION_RE.fullmatch(prompt_version):
+        raise HTTPException(status_code=422, detail="invalid prompt_version")
     state = state_of(request)
     purged = await state.cache.purge_prompt_version(prompt_version)
     log.info("cache_purge_prompt_version", prompt_version=prompt_version, purged=purged)
@@ -652,7 +763,7 @@ async def admin_audit(request: Request, limit: int = 50) -> list[dict[str, Any]]
             "latency_ms": round(r.latency_ms, 2), "prompt_tokens": r.prompt_tokens,
             "completion_tokens": r.completion_tokens, "cost_usd": r.cost_usd,
             "cost_saved_usd": r.cost_saved_usd,
-            "created_at": r.created_at.isoformat() if r.created_at else None,
+            "created_at": _iso(r.created_at),
         }
         for r in rows
     ]

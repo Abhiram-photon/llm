@@ -69,9 +69,10 @@ class VectorBackend(Protocol):
 
 
 class MemoryL1:
-    def __init__(self) -> None:
+    def __init__(self, max_entries: int = 10_000) -> None:
         self._data: dict[str, CacheEntry] = {}
         self._lock = asyncio.Lock()
+        self._max_entries = max(1, max_entries)
 
     async def get(self, key: str) -> CacheEntry | None:
         async with self._lock:
@@ -86,6 +87,11 @@ class MemoryL1:
     async def put(self, entry: CacheEntry) -> None:
         async with self._lock:
             self._data[entry.key] = entry
+            # Embedded mode has no Redis TTL eviction; bound the dict so a
+            # long-running process cannot grow it without limit. Dict
+            # order is insertion order, so this evicts the oldest first.
+            while len(self._data) > self._max_entries:
+                self._data.pop(next(iter(self._data)))
 
     async def list_entries(self, limit: int) -> list[CacheEntry]:
         async with self._lock:
@@ -119,13 +125,16 @@ class MemoryL1:
 
 
 class MemoryVector:
-    def __init__(self) -> None:
+    def __init__(self, max_entries: int = 10_000) -> None:
         self._data: dict[str, CacheEntry] = {}
         self._lock = asyncio.Lock()
+        self._max_entries = max(1, max_entries)
 
     async def upsert(self, entry: CacheEntry) -> None:
         async with self._lock:
             self._data[entry.key] = entry
+            while len(self._data) > self._max_entries:
+                self._data.pop(next(iter(self._data)))
 
     async def search(
         self, namespace: str, vector: list[float], threshold: float
@@ -244,19 +253,26 @@ class QdrantVector:
         self._collection = collection
         self._dim = dim
         self._ready = False
+        self._ensure_lock = asyncio.Lock()
 
     async def _ensure(self) -> None:
         if self._ready:
             return
-        from qdrant_client import models as qm
+        # Concurrent first requests must not race create_collection.
+        async with self._ensure_lock:
+            if self._ready:
+                return
+            from qdrant_client import models as qm
 
-        exists = await self._c.collection_exists(self._collection)
-        if not exists:
-            await self._c.create_collection(
-                collection_name=self._collection,
-                vectors_config=qm.VectorParams(size=self._dim, distance=qm.Distance.COSINE),
-            )
-        self._ready = True
+            exists = await self._c.collection_exists(self._collection)
+            if not exists:
+                await self._c.create_collection(
+                    collection_name=self._collection,
+                    vectors_config=qm.VectorParams(
+                        size=self._dim, distance=qm.Distance.COSINE
+                    ),
+                )
+            self._ready = True
 
     async def upsert(self, entry: CacheEntry) -> None:
         from qdrant_client import models as qm

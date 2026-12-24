@@ -76,11 +76,14 @@ class GatewayState:
 
             self._redis = redis_asyncio.from_url(settings.redis_url, decode_responses=True)
         l1: Any = RedisL1(self._redis) if self._redis is not None else MemoryL1()
+        self._qdrant: Any = None
         if settings.qdrant_url:
             from qdrant_client import AsyncQdrantClient
 
-            qdrant = AsyncQdrantClient(url=settings.qdrant_url)
-            vector: Any = QdrantVector(qdrant, settings.qdrant_collection, settings.embedding_dim)
+            self._qdrant = AsyncQdrantClient(url=settings.qdrant_url)
+            vector: Any = QdrantVector(
+                self._qdrant, settings.qdrant_collection, settings.embedding_dim
+            )
             l2_name = "qdrant"
         else:
             vector = MemoryVector()
@@ -233,6 +236,17 @@ class GatewayState:
                 pass
             self._audit_worker = None
         metrics.AUDIT_QUEUE_DEPTH.set(0)
+        for provider in self.providers.values():
+            aclose = getattr(provider, "aclose", None)
+            if aclose is not None:
+                await aclose()
+        if self._qdrant is not None:
+            # AsyncQdrantClient exposes close() (not aclose()) in 1.x.
+            qdrant_close = getattr(self._qdrant, "aclose", None) or getattr(
+                self._qdrant, "close", None
+            )
+            if qdrant_close is not None:
+                await qdrant_close()
         if self._redis is not None:
             await self._redis.aclose()
         await self.engine.dispose()
