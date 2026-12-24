@@ -181,4 +181,29 @@ test.describe.serial("gateway console against real backend", () => {
       .poll(totalRequests, { timeout: 15_000 })
       .toBeGreaterThanOrEqual(before + 2);
   });
+
+  test("explorer: seeded entry is listed, purge clears the cache", async ({
+    page,
+    request,
+  }) => {
+    const prompt = `Explorer probe ${uniq}: describe the tide.`;
+    const seeded = await request.post(`${API_URL}/v1/chat/completions`, {
+      headers: {
+        Authorization: "Bearer sk-demo-local-key-0001",
+        "Content-Type": "application/json",
+      },
+      data: { model: "mock-llm", messages: [{ role: "user", content: prompt }] },
+    });
+    expect(seeded.ok()).toBeTruthy();
+
+    await page.goto("/explorer");
+    await expect(page.getByTestId("cache-entries-table")).toContainText("Explorer probe");
+    await expect(page.getByTestId("cache-entries-table")).toContainText("v1");
+
+    await page.getByTestId("cache-purge").click();
+    await expect(page.getByTestId("purge-result")).toContainText("Purged");
+    await expect(page.getByTestId("entries-empty")).toBeVisible();
+    const entries = await adminGet(request, "/admin/cache/entries");
+    expect(entries).toEqual([]);
+  });
 });

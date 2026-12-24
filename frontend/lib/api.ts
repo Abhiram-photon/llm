@@ -48,7 +48,9 @@ export interface ApiKeyRecord {
   tenant_id: string;
   key_prefix: string;
   rpm_limit: number;
+  tpm_limit: number;
   token_budget_daily: number;
+  daily_usd_budget: number;
   tokens_used_today: number;
   revoked: boolean;
   created_at: string;
@@ -62,6 +64,7 @@ export interface CacheEntry {
   key: string;
   tenant_id: string;
   model: string;
+  prompt_version: string;
   preview: string;
   created_at: string;
   ttl_remaining: number;
@@ -138,7 +141,9 @@ export const createKey = (body: {
   name: string;
   tenant_id?: string;
   rpm_limit?: number;
+  tpm_limit?: number;
   token_budget_daily?: number;
+  daily_usd_budget?: number;
 }) =>
   adminFetch<CreatedKey>("/admin/keys", {
     method: "POST",
@@ -176,7 +181,7 @@ export function fmtDate(s: string | undefined | null): string {
 
 export function errorMessage(err: unknown): string {
   if (err instanceof TypeError) {
-    return `Cannot reach backend at ${API_URL}. Is it running on port 8000? (${err.message})`;
+    return `Cannot reach backend at ${API_URL}. Is the gateway running? (${err.message})`;
   }
   return err instanceof Error ? err.message : String(err);
 }

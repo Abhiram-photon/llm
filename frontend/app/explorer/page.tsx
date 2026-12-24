@@ -147,6 +147,7 @@ export default function ExplorerPage() {
                   <th className={thCls}>Key</th>
                   <th className={thCls}>Tenant</th>
                   <th className={thCls}>Model</th>
+                  <th className={thCls}>Prompt version</th>
                   <th className={thCls}>Preview</th>
                   <th className={thCls}>Created</th>
                   <th className={thCls}>TTL left</th>
@@ -158,6 +159,7 @@ export default function ExplorerPage() {
                     <td className={`${tdCls} max-w-44 truncate font-mono text-xs`} title={e.key}>{e.key}</td>
                     <td className={tdCls}>{e.tenant_id}</td>
                     <td className={`${tdCls} font-mono text-xs`}>{e.model}</td>
+                    <td className={`${tdCls} font-mono text-xs`}>{e.prompt_version}</td>
                     <td className={`${tdCls} max-w-72 truncate`} title={e.preview}>{e.preview}</td>
                     <td className={`${tdCls} whitespace-nowrap text-xs text-zinc-500`}>{fmtDate(e.created_at)}</td>
                     <td className={`${tdCls} tabular-nums`}>{fmtTtl(e.ttl_remaining)}</td>

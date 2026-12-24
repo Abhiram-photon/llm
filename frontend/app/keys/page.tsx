@@ -6,6 +6,7 @@ import {
   errorMessage,
   fmtDate,
   getKeys,
+  fmtUsd,
   revokeKey,
   type ApiKeyRecord,
 } from "@/lib/api";
@@ -18,7 +19,9 @@ export default function KeysPage() {
   const [name, setName] = useState("");
   const [tenant, setTenant] = useState("demo");
   const [rpm, setRpm] = useState("60");
+  const [tpm, setTpm] = useState("100000");
   const [budget, setBudget] = useState("100000");
+  const [usd, setUsd] = useState("10");
   const [creating, setCreating] = useState(false);
   const [revoking, setRevoking] = useState<string | number | null>(null);
   const [plaintext, setPlaintext] = useState<string | null>(null);
@@ -50,7 +53,9 @@ export default function KeysPage() {
         name: name.trim(),
         tenant_id: tenant.trim() || undefined,
         rpm_limit: rpm ? Number(rpm) : undefined,
+        tpm_limit: tpm ? Number(tpm) : undefined,
         token_budget_daily: budget ? Number(budget) : undefined,
+        daily_usd_budget: usd ? Number(usd) : undefined,
       });
       setPlaintext(created.api_key);
       setName("");
@@ -154,6 +159,28 @@ export default function KeysPage() {
                 />
               </div>
               <div>
+                <label className={labelCls} htmlFor="key-tpm">TPM limit</label>
+                <input
+                  id="key-tpm"
+                  data-testid="key-create-tpm"
+                  type="number" min={0}
+                  value={tpm}
+                  onChange={(e) => setTpm(e.target.value)}
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className={labelCls} htmlFor="key-usd">USD budget / day</label>
+                <input
+                  id="key-usd"
+                  data-testid="key-create-usd"
+                  type="number" min={0} step="any"
+                  value={usd}
+                  onChange={(e) => setUsd(e.target.value)}
+                  className={inputCls}
+                />
+              </div>
+              <div>
                 <label className={labelCls} htmlFor="key-budget">Token budget / day</label>
                 <input
                   id="key-budget"
@@ -192,6 +219,8 @@ export default function KeysPage() {
                     <th className={thCls}>Tenant</th>
                     <th className={thCls}>Prefix</th>
                     <th className={thCls}>RPM</th>
+                    <th className={thCls}>TPM</th>
+                    <th className={thCls}>USD / day</th>
                     <th className={thCls}>Tokens today</th>
                     <th className={thCls}>Status</th>
                     <th className={thCls}>Created</th>
@@ -210,6 +239,8 @@ export default function KeysPage() {
                         <td className={tdCls}>{k.tenant_id}</td>
                         <td className={`${tdCls} font-mono text-xs`}>{k.key_prefix}…</td>
                         <td className={`${tdCls} tabular-nums`}>{k.rpm_limit}</td>
+                        <td className={`${tdCls} tabular-nums`}>{k.tpm_limit?.toLocaleString() ?? "-"}</td>
+                        <td className={`${tdCls} tabular-nums`}>{fmtUsd(k.daily_usd_budget)}</td>
                         <td className={tdCls}>
                           <span className="tabular-nums">
                             {k.tokens_used_today.toLocaleString()} / {k.token_budget_daily.toLocaleString()}
